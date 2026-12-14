@@ -6,7 +6,7 @@ import LivePracticePage from './pages/LivePracticePage.jsx'
 import PeerCallPage from './pages/PeerCallPage.jsx'
 import RoomsPage from './pages/RoomsPage.jsx'
 import SoloPracticePage from './pages/SoloPracticePage.jsx'
-import { createRoom as insertRoom, createSession, listRooms, listSessions, mapRoom, updateSession } from './services/dataService.js'
+import { createRoom as insertRoom, createSession, deleteRoom, listRooms, listSessions, mapRoom, updateRoom, updateSession } from './services/dataService.js'
 import { supabase, supabaseConfigError } from './services/supabaseClient.js'
 import './App.css'
 
@@ -119,7 +119,7 @@ function App() {
         let loadedRooms
         do {
           version = roomEventVersion
-          loadedRooms = await listRooms(user.id)
+          loadedRooms = await listRooms()
         } while (active && version !== roomEventVersion)
 
         if (!active) return
@@ -139,7 +139,7 @@ function App() {
       refreshRooms().catch((error) => {
         if (!active) return
         roomsLoaded = true
-        setDataError(error.message || 'Could not load your rooms.')
+        setDataError(error.message || 'Could not load rooms.')
         finishLoading()
       })
     }
@@ -150,7 +150,6 @@ function App() {
         event: '*',
         schema: 'public',
         table: 'rooms',
-        filter: `owner_id=eq.${user.id}`,
       }, (payload) => {
         if (!active) return
         roomEventVersion += 1
@@ -161,7 +160,6 @@ function App() {
         }
 
         const room = mapRoom(payload.new)
-        if (room.ownerId !== user.id) return
         setRooms((currentRooms) => [
           ...currentRooms.filter((item) => item.id !== room.id),
           room,
@@ -221,6 +219,20 @@ function App() {
       room,
     ].sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt)))
     return room
+  }
+
+  async function handleUpdateRoom(roomId, roomDetails) {
+    const room = await updateRoom(user.id, roomId, roomDetails)
+    setRooms((currentRooms) => [
+      ...currentRooms.filter((item) => item.id !== room.id),
+      room,
+    ].sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt)))
+    return room
+  }
+
+  async function handleDeleteRoom(roomId) {
+    await deleteRoom(user.id, roomId)
+    setRooms((currentRooms) => currentRooms.filter((room) => room.id !== roomId))
   }
 
   async function handleSaveSession(roomId, summary) {
@@ -287,7 +299,7 @@ function App() {
         ) : !user ? (
           <AuthPage supabase={supabase} />
         ) : dataLoading ? (
-          <p className="app-status" role="status">Loading your rooms and sessions...</p>
+          <p className="app-status" role="status">Loading rooms and sessions...</p>
         ) : (
           <>
             {dataError && (
@@ -299,7 +311,19 @@ function App() {
             {actionError && <div className="app-error" role="alert">{actionError}</div>}
             <Routes>
               <Route path="/" element={<CreateRoomPage onCreateRoom={handleCreateRoom} />} />
-              <Route path="/rooms" element={<RoomsPage rooms={rooms} sessions={sessions} roomsRealtimeStatus={roomsRealtimeStatus} />} />
+              <Route
+                path="/rooms"
+                element={(
+                  <RoomsPage
+                    rooms={rooms}
+                    sessions={sessions}
+                    roomsRealtimeStatus={roomsRealtimeStatus}
+                    currentUserId={user.id}
+                    onUpdateRoom={handleUpdateRoom}
+                    onDeleteRoom={handleDeleteRoom}
+                  />
+                )}
+              />
               <Route
                 path="/rooms/:roomId"
                 element={<SoloRoomRoute rooms={rooms} onSaveSession={handleSaveSession} onUpdateSession={handleUpdateSession} />}

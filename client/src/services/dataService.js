@@ -38,11 +38,10 @@ function feedbackStatusForDatabase(status) {
   return status === 'loading' ? 'pending' : status
 }
 
-export async function listRooms(ownerId) {
+export async function listRooms() {
   const { data, error } = await getClient()
     .from('rooms')
     .select('id, owner_id, language, level, topic, mode, created_at')
-    .eq('owner_id', ownerId)
     .order('created_at', { ascending: false })
 
   if (error) throw new Error(`Could not load rooms: ${error.message}`)
@@ -64,6 +63,36 @@ export async function createRoom(ownerId, details) {
 
   if (error) throw new Error(`Could not create room: ${error.message}`)
   return mapRoom(data)
+}
+
+export async function updateRoom(ownerId, roomId, details) {
+  const { data, error } = await getClient()
+    .from('rooms')
+    .update({
+      language: details.language,
+      level: details.level,
+      topic: details.topic,
+      mode: details.mode,
+    })
+    .eq('id', roomId)
+    .eq('owner_id', ownerId)
+    .select('id, owner_id, language, level, topic, mode, created_at')
+    .single()
+
+  if (error) throw new Error(`Could not update room: ${error.message}`)
+  return mapRoom(data)
+}
+
+export async function deleteRoom(ownerId, roomId) {
+  const { error } = await getClient()
+    .from('rooms')
+    .delete()
+    .eq('id', roomId)
+    .eq('owner_id', ownerId)
+    .select('id')
+    .single()
+
+  if (error) throw new Error(`Could not delete room: ${error.message}`)
 }
 
 export async function listSessions(ownerId) {

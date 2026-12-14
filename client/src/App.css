@@ -1935,6 +1935,50 @@
   list-style: none;
 }
 
+.room-filters {
+  margin: 18px 0 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.room-filter,
+.room-edit-field {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.room-filter select,
+.room-edit-field input,
+.room-edit-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 9px;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 11px;
+}
+
+.room-filter select:focus,
+.room-edit-field input:focus,
+.room-edit-field select:focus {
+  outline: 2px solid rgba(49, 93, 70, 0.25);
+  border-color: var(--forest);
+}
+
+.room-action-error {
+  margin: 12px 0;
+  color: #a64e3d;
+  font-size: 12px;
+}
+
 .room-item {
   min-height: 78px;
   display: flex;
@@ -1942,6 +1986,65 @@
   gap: 12px;
   border-bottom: 1px solid #dce4dc;
   animation: room-arrive 220ms ease-out both;
+}
+
+.room-item-editing {
+  flex-wrap: wrap;
+  padding: 14px 0;
+}
+
+.room-edit-form {
+  min-width: 0;
+  flex: 1 1 80%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.room-edit-actions,
+.room-owner-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.room-edit-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+
+.room-owner-actions {
+  flex: 0 0 auto;
+}
+
+.room-action-button {
+  padding: 7px 8px;
+  color: var(--forest);
+  background: transparent;
+  border: 1px solid #cbd8cc;
+  border-radius: 3px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.room-action-button:hover:not(:disabled) {
+  background: #e4eddd;
+}
+
+.room-action-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.room-delete-button {
+  color: #984b3c;
+}
+
+.room-filter-empty {
+  padding-top: 30px;
+  padding-bottom: 30px;
 }
 
 .room-open-link {
@@ -2144,6 +2247,19 @@
     font-size: 35px;
   }
 
+  .room-item {
+    flex-wrap: wrap;
+    padding: 12px 0;
+  }
+
+  .room-details {
+    flex-basis: calc(100% - 60px);
+  }
+
+  .room-edit-form {
+    flex-basis: calc(100% - 60px);
+  }
+
   .practice-intro {
     align-items: flex-start;
     flex-direction: column;
@@ -2224,6 +2340,15 @@
 
   .rooms-page-intro .create-button {
     min-height: 40px;
+  }
+
+  .room-filters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .room-owner-actions {
+    margin-left: auto;
   }
 
   .transcript-controls {
