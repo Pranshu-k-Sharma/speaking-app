@@ -694,6 +694,49 @@
   cursor: pointer;
 }
 
+.connection-diagnostics {
+  margin-top: 16px;
+  padding: 12px;
+  color: var(--muted);
+  background: #f7faf6;
+  border: 1px solid #e4ebe4;
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+.connection-diagnostics strong {
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.connection-diagnostics dl {
+  margin: 8px 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px 14px;
+}
+
+.connection-diagnostics dl div {
+  min-width: 0;
+}
+
+.connection-diagnostics dt {
+  color: #89968c;
+}
+
+.connection-diagnostics dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-transform: capitalize;
+}
+
+.audio-stats-line {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .peer-call-note {
   margin: 17px 0 0;
   color: #89968c;

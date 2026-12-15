@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { io } from 'socket.io-client'
+import { supabase } from '../services/supabaseClient.js'
 
 const fallbackIceServers = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.relay.metered.ca:80' },
 ]
+
+const peerCallAudioConstraints = {
+  echoCancellation: true,
+  noiseSuppression: false,
+  autoGainControl: false,
+}
 
 async function loadIceConfiguration() {
   const domain = import.meta.env.VITE_METERED_DOMAIN?.trim()
@@ -75,6 +82,13 @@ function PeerCallPage({ roomId, room }) {
   const [isInCall, setIsInCall] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
+  const [partnerMuted, setPartnerMuted] = useState(false)
+  const [socketStatus, setSocketStatus] = useState('disconnected')
+  const [peerConnectionState, setPeerConnectionState] = useState('not created')
+  const [iceConnectionState, setIceConnectionState] = useState('not created')
+  const [hasRemoteAudioTrack, setHasRemoteAudioTrack] = useState(false)
+  const [remoteAudioStats, setRemoteAudioStats] = useState(null)
+  const [audioStatsUnavailable, setAudioStatsUnavailable] = useState(false)
   const [inviteCopied, setInviteCopied] = useState(false)
   const [partnerPresent, setPartnerPresent] = useState(false)
   const [remoteStream, setRemoteStream] = useState(null)
@@ -91,6 +105,7 @@ function PeerCallPage({ roomId, room }) {
   const startingRef = useRef(false)
   const mountedRef = useRef(true)
   const callStartedAtRef = useRef(null)
+  const mutedRef = useRef(false)
 
   const apiBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
   const inviteUrl = `${window.location.origin}/peer/${roomId}`
@@ -135,6 +150,47 @@ function PeerCallPage({ roomId, room }) {
     return () => window.clearInterval(intervalId)
   }, [callStartedAt])
 
+  useEffect(() => {
+    const peerConnection = peerConnectionRef.current
+    if (
+      !isInCall
+      || !partnerPresent
+      || !peerConnection
+      || ['disconnected', 'failed', 'closed'].includes(peerConnectionState)
+    ) return undefined
+
+    let active = true
+    const updateAudioStats = async () => {
+      try {
+        const reports = await peerConnection.getStats()
+        let inboundAudio
+        reports.forEach((report) => {
+          if (report.type === 'inbound-rtp' && (report.kind === 'audio' || report.mediaType === 'audio')) {
+            inboundAudio = report
+          }
+        })
+        if (!active || peerConnectionRef.current !== peerConnection) return
+
+        setAudioStatsUnavailable(false)
+        setRemoteAudioStats(inboundAudio
+          ? { packetsLost: inboundAudio.packetsLost, jitter: inboundAudio.jitter }
+          : null)
+      } catch {
+        if (active && peerConnectionRef.current === peerConnection) {
+          setRemoteAudioStats(null)
+          setAudioStatsUnavailable(true)
+        }
+      }
+    }
+
+    updateAudioStats()
+    const intervalId = window.setInterval(updateAudioStats, 1000)
+    return () => {
+      active = false
+      window.clearInterval(intervalId)
+    }
+  }, [isInCall, partnerPresent, peerConnectionState])
+
   function clearCallResources() {
     const socket = socketRef.current
     socketRef.current = null
@@ -147,13 +203,21 @@ function PeerCallPage({ roomId, room }) {
     peerIdRef.current = null
     pendingCandidatesRef.current = []
     callStartedAtRef.current = null
+    setSocketStatus('disconnected')
+    setPeerConnectionState('not created')
+    setIceConnectionState('not created')
+    setRemoteAudioStats(null)
+    setAudioStatsUnavailable(false)
   }
 
   function endCall(status = 'Ready to join') {
     clearCallResources()
     setRemoteStream(null)
+    setHasRemoteAudioTrack(false)
     setPartnerPresent(false)
     setIsMuted(false)
+    mutedRef.current = false
+    setPartnerMuted(false)
     setIsInCall(false)
     setIsStarting(false)
     setAudioPlaybackBlocked(false)
@@ -212,7 +276,10 @@ function PeerCallPage({ roomId, room }) {
     setCallStatus('Requesting microphone')
 
     try {
-      const localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+      const localStream = await navigator.mediaDevices.getUserMedia({
+        audio: peerCallAudioConstraints,
+        video: false,
+      })
       if (!mountedRef.current) {
         localStream.getTracks().forEach((track) => track.stop())
         return
@@ -227,17 +294,42 @@ function PeerCallPage({ roomId, room }) {
         autoConnect: false,
         timeout: 10000,
         reconnectionAttempts: 3,
+        auth: (callback) => {
+          if (!supabase) {
+            callback({ accessToken: '' })
+            return
+          }
+
+          supabase.auth.getSession()
+            .then(({ data, error }) => {
+              const accessToken = error ? '' : data?.session?.access_token || ''
+              if (!accessToken && mountedRef.current) {
+                setError('Your sign-in session has expired. Please sign in again.')
+              }
+              callback({ accessToken })
+            })
+            .catch(() => {
+              if (mountedRef.current) {
+                setError('Could not verify your sign-in session. Please sign in again.')
+              }
+              callback({ accessToken: '' })
+            })
+        },
       })
       socketRef.current = socket
+      setSocketStatus('connecting')
       const peerConnection = new RTCPeerConnection({
         iceServers: iceConfiguration.iceServers,
       })
       peerConnectionRef.current = peerConnection
+      setPeerConnectionState(peerConnection.connectionState)
+      setIceConnectionState(peerConnection.iceConnectionState)
       localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream))
 
       peerConnection.ontrack = (event) => {
         const stream = event.streams[0] || new MediaStream([event.track])
         setRemoteStream(stream)
+        if (event.track.kind === 'audio') setHasRemoteAudioTrack(true)
         setPartnerPresent(true)
         markConnected()
       }
@@ -245,12 +337,12 @@ function PeerCallPage({ roomId, room }) {
         if (event.candidate && peerIdRef.current) {
           socket.emit('voice:ice-candidate', {
             roomId,
-            to: peerIdRef.current,
             candidate: event.candidate.toJSON(),
           })
         }
       }
       peerConnection.onconnectionstatechange = () => {
+        setPeerConnectionState(peerConnection.connectionState)
         if (peerConnection.connectionState === 'connected') {
           markConnected()
         } else if (peerConnection.connectionState === 'failed') {
@@ -262,8 +354,12 @@ function PeerCallPage({ roomId, room }) {
           setCallStatus('Connecting to partner')
         }
       }
+      peerConnection.oniceconnectionstatechange = () => {
+        setIceConnectionState(peerConnection.iceConnectionState)
+      }
 
       socket.on('connect', () => {
+        setSocketStatus('connected')
         socket.timeout(10000).emit('voice:join', { roomId }, async (timeoutError, result) => {
           if (timeoutError) {
             setError('The room did not respond. Check your connection and try again.')
@@ -272,12 +368,14 @@ function PeerCallPage({ roomId, room }) {
           }
           if (!result?.ok) {
             setError(result?.error || 'Could not join this room.')
-            endCall('Unable to join')
+            endCall(result?.code === 'AUTH_REQUIRED' ? 'Sign-in required' : 'Unable to join')
             return
           }
 
           peerIdRef.current = result.peerId
           setPartnerPresent(Boolean(result.peerId))
+          setPartnerMuted(false)
+          socket.emit('voice:mute', { roomId, muted: mutedRef.current })
           setCallStatus(result.peerId ? 'Calling partner' : 'Waiting for a second person')
 
           if (result.shouldOffer && result.peerId) {
@@ -286,7 +384,6 @@ function PeerCallPage({ roomId, room }) {
               await peerConnection.setLocalDescription(offer)
               socket.emit('voice:offer', {
                 roomId,
-                to: result.peerId,
                 description: peerConnection.localDescription.toJSON(),
               })
             } catch {
@@ -296,13 +393,24 @@ function PeerCallPage({ roomId, room }) {
           }
         })
       })
-      socket.on('connect_error', () => {
+      socket.on('connect_error', (connectionError) => {
         if (socketRef.current !== socket) return
-        setError('Could not reach the signaling server. Check that the server is running.')
-        endCall('Connection failed')
+        setSocketStatus('error')
+        const code = connectionError.data?.code
+        if (code === 'AUTH_REQUIRED') {
+          setError('Your sign-in session has expired. Please sign in again.')
+          endCall('Sign-in required')
+        } else if (code === 'AUTH_UNAVAILABLE') {
+          setError('Sign-in verification is temporarily unavailable. Please try again.')
+          endCall('Unable to verify sign-in')
+        } else {
+          setError('Could not reach the signaling server. Check that the server is running.')
+          endCall('Connection failed')
+        }
       })
       socket.on('disconnect', () => {
         if (socketRef.current === socket && mountedRef.current) {
+          setSocketStatus('disconnected')
           setCallStatus('Reconnecting to room')
         }
       })
@@ -320,7 +428,6 @@ function PeerCallPage({ roomId, room }) {
           await peerConnection.setLocalDescription(answer)
           socket.emit('voice:answer', {
             roomId,
-            to: from,
             description: peerConnection.localDescription.toJSON(),
           })
         } catch {
@@ -336,6 +443,9 @@ function PeerCallPage({ roomId, room }) {
           setError('Could not complete the voice connection. Please leave and try again.')
           endCall('Connection failed')
         }
+      })
+      socket.on('voice:mute', ({ muted }) => {
+        if (typeof muted === 'boolean') setPartnerMuted(muted)
       })
       socket.on('voice:ice-candidate', async ({ candidate }) => {
         try {
@@ -355,7 +465,9 @@ function PeerCallPage({ roomId, room }) {
         setCallStartedAt(null)
         setCallDuration(0)
         setPartnerPresent(false)
+        setPartnerMuted(false)
         setRemoteStream(null)
+        setHasRemoteAudioTrack(false)
         setCallStatus('Waiting for a second person')
       })
       socket.connect()
@@ -384,6 +496,8 @@ function PeerCallPage({ roomId, room }) {
       track.enabled = !nextMuted
     })
     setIsMuted(nextMuted)
+    mutedRef.current = nextMuted
+    socketRef.current?.emit('voice:mute', { roomId, muted: nextMuted })
   }
 
   async function enableRemoteAudio() {
@@ -447,7 +561,7 @@ function PeerCallPage({ roomId, room }) {
           <div className={`participant${partnerPresent ? ' participant-remote' : ''}`}>
             <span className="participant-avatar partner-avatar" aria-hidden="true">{partnerPresent ? 'P' : '+'}</span>
             <strong>{partnerPresent ? 'Partner' : 'Waiting for partner'}</strong>
-            <span className="participant-caption">{partnerPresent ? (callStatus === 'Connected' ? 'Connected' : 'Joining the call') : 'Share the room invite'}</span>
+            <span className="participant-caption">{partnerPresent ? (partnerMuted ? 'Microphone muted' : callStatus === 'Connected' ? 'Connected' : 'Joining the call') : 'Share the room invite'}</span>
           </div>
         </div>
 
@@ -479,10 +593,25 @@ function PeerCallPage({ roomId, room }) {
         </div>
         {audioPlaybackBlocked && (
           <button className="enable-audio-button" type="button" onClick={enableRemoteAudio}>
-            Enable partner audio
+            Tap to enable audio
           </button>
         )}
         {error && <p className="speech-error" role="alert">{error}</p>}
+        <div className="connection-diagnostics" role="group" aria-label="Connection diagnostics">
+          <strong>Connection diagnostics</strong>
+          <dl>
+            <div><dt>Socket</dt><dd>{socketStatus}</dd></div>
+            <div><dt>Peer connection</dt><dd>{peerConnectionState}</dd></div>
+            <div><dt>ICE connection</dt><dd>{iceConnectionState}</dd></div>
+            <div><dt>Remote audio track</dt><dd>{hasRemoteAudioTrack ? 'Received' : 'Not received'}</dd></div>
+            <div><dt>Local mic muted</dt><dd>{isMuted ? 'Yes' : 'No'}</dd></div>
+          </dl>
+          <p className="audio-stats-line">
+            {audioStatsUnavailable
+              ? 'Inbound audio stats unavailable'
+              : `Packets lost: ${remoteAudioStats?.packetsLost ?? '—'} · Jitter: ${remoteAudioStats?.jitter == null ? '—' : `${(remoteAudioStats.jitter * 1000).toFixed(1)} ms`}`}
+          </p>
+        </div>
         <p className="peer-call-note">Allow microphone access to join. Calls use WebRTC audio; your microphone stream is not recorded by this app.</p>
         {!turnRelayReady && <p className="turn-relay-note">TURN relay is not configured. Calls may fail on restrictive networks; add free Open Relay credentials to client/.env.local.</p>}
         <audio ref={remoteAudioRef} autoPlay playsInline />
