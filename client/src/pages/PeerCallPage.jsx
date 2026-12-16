@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { io } from 'socket.io-client'
+import { getRoomInviteCode } from '../services/dataService.js'
 import { supabase } from '../services/supabaseClient.js'
 
 const fallbackIceServers = [
@@ -76,7 +77,7 @@ async function loadIceConfiguration() {
   }
 }
 
-function PeerCallPage({ roomId, room }) {
+function PeerCallPage({ roomId, room, onSaveSession }) {
   const [callStatus, setCallStatus] = useState('Ready to join')
   const [error, setError] = useState('')
   const [isInCall, setIsInCall] = useState(false)
@@ -96,6 +97,7 @@ function PeerCallPage({ roomId, room }) {
   const [turnRelayReady, setTurnRelayReady] = useState(false)
   const [callStartedAt, setCallStartedAt] = useState(null)
   const [callDuration, setCallDuration] = useState(0)
+  const [callLanguage, setCallLanguage] = useState(room?.language || '')
   const socketRef = useRef(null)
   const peerConnectionRef = useRef(null)
   const localStreamRef = useRef(null)
@@ -106,9 +108,33 @@ function PeerCallPage({ roomId, room }) {
   const mountedRef = useRef(true)
   const callStartedAtRef = useRef(null)
   const mutedRef = useRef(false)
+  const inviteCodeRef = useRef(null)
+  const roomIdRef = useRef(roomId)
+  const sessionLanguageRef = useRef(room?.language || '')
+  const onSaveSessionRef = useRef(onSaveSession)
+  roomIdRef.current = roomId
+  onSaveSessionRef.current = onSaveSession
 
   const apiBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-  const inviteUrl = `${window.location.origin}/peer/${roomId}`
+
+  useLayoutEffect(() => {
+    const inviteCode = window.location.hash.slice(1)
+    if (!inviteCode) return
+
+    if (/^[a-f0-9]{32}$/i.test(inviteCode)) {
+      inviteCodeRef.current = inviteCode
+    }
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${window.location.search}`,
+    )
+  }, [])
+
+  useEffect(() => {
+    if (!room?.language) return
+    sessionLanguageRef.current = room.language
+  }, [room?.language])
 
   useEffect(() => {
     const audio = remoteAudioRef.current
@@ -130,6 +156,7 @@ function PeerCallPage({ roomId, room }) {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      savePeerSession()
       const socket = socketRef.current
       socketRef.current = null
       socket?.emit('voice:leave')
@@ -210,7 +237,35 @@ function PeerCallPage({ roomId, room }) {
     setAudioStatsUnavailable(false)
   }
 
+  function savePeerSession() {
+    const startedAt = callStartedAtRef.current
+    if (!startedAt) return
+    callStartedAtRef.current = null
+
+    const language = sessionLanguageRef.current
+    if (!language || !onSaveSessionRef.current) return
+
+    const speakingSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
+    try {
+      Promise.resolve(onSaveSessionRef.current(roomIdRef.current, {
+        speakingSeconds,
+        fillerTotal: 0,
+        mode: 'peer',
+        language,
+      })).catch((saveError) => {
+        if (mountedRef.current) {
+          setError(saveError.message || 'Could not save this session.')
+        }
+      })
+    } catch (saveError) {
+      if (mountedRef.current) {
+        setError(saveError.message || 'Could not save this session.')
+      }
+    }
+  }
+
   function endCall(status = 'Ready to join') {
+    savePeerSession()
     clearCallResources()
     setRemoteStream(null)
     setHasRemoteAudioTrack(false)
@@ -249,6 +304,20 @@ function PeerCallPage({ roomId, room }) {
     setError('')
     setTurnRelayReady(false)
     setCallStatus('Requesting microphone')
+
+    if (!inviteCodeRef.current && room?.visibility === 'private') {
+      try {
+        inviteCodeRef.current = await getRoomInviteCode(roomId)
+      } catch (inviteError) {
+        if (mountedRef.current) {
+          setError(inviteError.message || 'Could not load the private room invite.')
+          setCallStatus('Unable to load invite')
+          setIsStarting(false)
+          startingRef.current = false
+        }
+        return
+      }
+    }
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('Microphone access requires a secure context. Open this app on localhost or over HTTPS.')
@@ -360,7 +429,9 @@ function PeerCallPage({ roomId, room }) {
 
       socket.on('connect', () => {
         setSocketStatus('connected')
-        socket.timeout(10000).emit('voice:join', { roomId }, async (timeoutError, result) => {
+        const joinPayload = { roomId }
+        if (inviteCodeRef.current) joinPayload.inviteCode = inviteCodeRef.current
+        socket.timeout(10000).emit('voice:join', joinPayload, async (timeoutError, result) => {
           if (timeoutError) {
             setError('The room did not respond. Check your connection and try again.')
             endCall('Unable to join')
@@ -373,6 +444,8 @@ function PeerCallPage({ roomId, room }) {
           }
 
           peerIdRef.current = result.peerId
+          sessionLanguageRef.current = result.language || sessionLanguageRef.current
+          if (sessionLanguageRef.current) setCallLanguage(sessionLanguageRef.current)
           setPartnerPresent(Boolean(result.peerId))
           setPartnerMuted(false)
           socket.emit('voice:mute', { roomId, muted: mutedRef.current })
@@ -459,6 +532,7 @@ function PeerCallPage({ roomId, room }) {
         }
       })
       socket.on('voice:peer-left', () => {
+        savePeerSession()
         peerIdRef.current = null
         pendingCandidatesRef.current = []
         callStartedAtRef.current = null
@@ -511,11 +585,17 @@ function PeerCallPage({ roomId, room }) {
 
   async function copyInvite() {
     try {
-      await navigator.clipboard.writeText(inviteUrl)
+      const inviteUrl = new URL(`/peer/${encodeURIComponent(roomId)}`, window.location.origin)
+      let inviteCode = inviteCodeRef.current
+      if (!inviteCode && room?.visibility === 'private') {
+        inviteCode = await getRoomInviteCode(roomId)
+      }
+      if (inviteCode) inviteUrl.hash = inviteCode
+      await navigator.clipboard.writeText(inviteUrl.toString())
       setInviteCopied(true)
       window.setTimeout(() => setInviteCopied(false), 1800)
     } catch {
-      setError('Could not copy the invite link. Copy the room URL from your browser address bar.')
+      setError('Could not copy the invite link. Please try again.')
     }
   }
 
@@ -531,7 +611,7 @@ function PeerCallPage({ roomId, room }) {
           <p className="intro-copy">Join with a friend for a live, audio-only conversation.</p>
         </div>
         <div className="practice-meta">
-          <span>{room?.language || 'English'}</span>
+          <span>{room?.language || callLanguage || 'English'}</span>
           <span>{room?.level || 'Open level'}</span>
         </div>
       </section>

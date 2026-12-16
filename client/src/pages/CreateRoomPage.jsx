@@ -1,11 +1,17 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import ModeIcon from '../components/ModeIcon.jsx'
+import { DEFAULT_LIVE_PERSONA, DEFAULT_LIVE_SCENARIO, livePersonas, liveScenarios } from '../services/roomOptions.js'
 
 function CreateRoomPage({ onCreateRoom }) {
   const [language, setLanguage] = useState('English')
   const [level, setLevel] = useState('Intermediate')
   const [topic, setTopic] = useState('Everyday conversation')
-  const [mode, setMode] = useState('solo')
+  const [mode, setMode] = useState('live')
+  const [visibility, setVisibility] = useState('public')
+  const [scenario, setScenario] = useState(DEFAULT_LIVE_SCENARIO)
+  const [persona, setPersona] = useState(DEFAULT_LIVE_PERSONA)
+  const [hindiHelp, setHindiHelp] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
   const navigate = useNavigate()
@@ -15,7 +21,17 @@ function CreateRoomPage({ onCreateRoom }) {
     setError('')
     setIsSaving(true)
     try {
-      await onCreateRoom({ language, level, topic, mode })
+      const roomDetails = {
+        language,
+        level,
+        topic,
+        mode,
+        visibility: mode === 'live' ? 'private' : visibility,
+      }
+      if (mode === 'live') {
+        Object.assign(roomDetails, { scenario, persona, hindiHelp })
+      }
+      await onCreateRoom(roomDetails)
       navigate('/rooms')
     } catch (createError) {
       setError(createError.message || 'Could not create your room. Please try again.')
@@ -76,21 +92,6 @@ function CreateRoomPage({ onCreateRoom }) {
           <fieldset className="mode-field">
             <legend className="field-label">Practice mode</legend>
             <div className="mode-options">
-              <label className={`mode-option${mode === 'solo' ? ' selected' : ''}`}>
-                <input
-                  type="radio"
-                  name="mode"
-                  value="solo"
-                  checked={mode === 'solo'}
-                  onChange={(event) => setMode(event.target.value)}
-                />
-                <span className="mode-icon solo-icon" aria-hidden="true">1</span>
-                <span className="mode-copy">
-                  <strong>Solo</strong>
-                  <small>Practice with an AI partner</small>
-                </span>
-                <span className="radio-indicator" aria-hidden="true" />
-              </label>
               <label className={`mode-option${mode === 'peer' ? ' selected' : ''}`}>
                 <input
                   type="radio"
@@ -99,7 +100,7 @@ function CreateRoomPage({ onCreateRoom }) {
                   checked={mode === 'peer'}
                   onChange={(event) => setMode(event.target.value)}
                 />
-                <span className="mode-icon peer-icon" aria-hidden="true">2</span>
+                <span className="mode-icon peer-icon" aria-hidden="true"><ModeIcon mode="peer" /></span>
                 <span className="mode-copy">
                   <strong>Peer</strong>
                   <small>Practice with other people</small>
@@ -114,7 +115,7 @@ function CreateRoomPage({ onCreateRoom }) {
                   checked={mode === 'live'}
                   onChange={(event) => setMode(event.target.value)}
                 />
-                <span className="mode-icon live-icon" aria-hidden="true">L</span>
+                <span className="mode-icon live-icon" aria-hidden="true"><ModeIcon mode="live" /></span>
                 <span className="mode-copy">
                   <strong>Live</strong>
                   <small>Speak with Gemini in real time</small>
@@ -124,9 +125,49 @@ function CreateRoomPage({ onCreateRoom }) {
             </div>
           </fieldset>
 
+          {mode === 'peer' && (
+            <label className="field peer-visibility-field">
+              <span className="field-label">Room visibility</span>
+              <select value={visibility} onChange={(event) => setVisibility(event.target.value)}>
+                <option value="public">Public — anyone can join</option>
+                <option value="private">Private — invite link required</option>
+              </select>
+            </label>
+          )}
+
+          {mode === 'live' && (
+            <>
+              <div className="field-grid live-room-options">
+                <label className="field">
+                  <span className="field-label">Scenario</span>
+                  <select value={scenario} onChange={(event) => setScenario(event.target.value)}>
+                    {liveScenarios.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="field-label">Persona</span>
+                  <select value={persona} onChange={(event) => setPersona(event.target.value)}>
+                    {livePersonas.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="hindi-help-option">
+                <input
+                  type="checkbox"
+                  checked={hindiHelp}
+                  onChange={(event) => setHindiHelp(event.target.checked)}
+                />
+                <span className="hindi-help-copy">
+                  <strong>Hindi help</strong>
+                  <small>If you struggle, get one short Hindi explanation before continuing in your practice language.</small>
+                </span>
+              </label>
+            </>
+          )}
+
           {error && <p className="speech-error" role="alert">{error}</p>}
           <div className="form-footer">
-            <p>Room details can be changed any time.</p>
+            <p>Topic and practice details can be changed any time.</p>
             <button className="create-button" type="submit" disabled={isSaving}>
               {isSaving ? 'Saving room...' : 'Create room'} {!isSaving && <span aria-hidden="true">↗</span>}
             </button>

@@ -1,14 +1,20 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
+import ModeIcon from '../components/ModeIcon.jsx'
+import { getRoomInviteCode } from '../services/dataService.js'
+import { DEFAULT_LIVE_PERSONA, DEFAULT_LIVE_SCENARIO, livePersonas, liveScenarios, validateLiveRoomOptions } from '../services/roomOptions.js'
+import { formatDuration } from '../services/sessionSummary.js'
 
 const languages = ['English', 'Hindi', 'Spanish']
 const levels = ['Beginner', 'Intermediate', 'Advanced']
-const modes = ['solo', 'peer', 'live']
+const modes = ['live', 'peer']
 
-function formatDuration(seconds) {
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
+function normalizeRoomMode(mode) {
+  return String(mode).toLowerCase() === 'peer' ? 'peer' : 'live'
+}
+
+function getOptionLabel(options, value) {
+  return options.find((option) => option.value === value)?.label
 }
 
 function formatSessionDate(value) {
@@ -26,12 +32,18 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
   const [editDetails, setEditDetails] = useState(null)
   const [savingRoom, setSavingRoom] = useState(false)
   const [deletingRoomId, setDeletingRoomId] = useState(null)
+  const [copyingInviteRoomId, setCopyingInviteRoomId] = useState(null)
+  const [copiedInviteRoomId, setCopiedInviteRoomId] = useState(null)
   const [roomActionError, setRoomActionError] = useState('')
 
-  const visibleRooms = rooms.filter((room) => (
+  const accessibleRooms = rooms.filter((room) => (
+    room.ownerId === currentUserId
+    || (normalizeRoomMode(room.mode) === 'peer' && room.visibility === 'public')
+  ))
+  const visibleRooms = accessibleRooms.filter((room) => (
     (!languageFilter || room.language === languageFilter)
     && (!levelFilter || room.level === levelFilter)
-    && (!modeFilter || String(room.mode).toLowerCase() === modeFilter)
+    && (!modeFilter || normalizeRoomMode(room.mode) === modeFilter)
   ))
 
   function startEditing(room) {
@@ -40,7 +52,10 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
       language: room.language,
       level: room.level,
       topic: room.topic,
-      mode: String(room.mode).toLowerCase(),
+      mode: normalizeRoomMode(room.mode),
+      scenario: room.scenario ?? DEFAULT_LIVE_SCENARIO,
+      persona: room.persona ?? DEFAULT_LIVE_PERSONA,
+      hindiHelp: room.hindiHelp ?? false,
     })
     setRoomActionError('')
   }
@@ -52,6 +67,14 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
     if (!topic) {
       setRoomActionError('Topic cannot be empty.')
       return
+    }
+    if (editDetails.mode === 'live') {
+      try {
+        validateLiveRoomOptions(editDetails)
+      } catch (validationError) {
+        setRoomActionError(validationError.message)
+        return
+      }
     }
 
     setSavingRoom(true)
@@ -77,6 +100,27 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
       setRoomActionError(error.message || 'Could not delete this room. Please try again.')
     } finally {
       setDeletingRoomId(null)
+    }
+  }
+
+  async function handleCopyInvite(room) {
+    setRoomActionError('')
+    setCopyingInviteRoomId(room.id)
+    try {
+      const inviteCode = await getRoomInviteCode(room.id)
+      const inviteUrl = new URL(`/peer/${encodeURIComponent(room.id)}`, window.location.origin)
+      inviteUrl.hash = inviteCode
+      await navigator.clipboard.writeText(inviteUrl.toString())
+      setCopiedInviteRoomId(room.id)
+      window.setTimeout(() => {
+        setCopiedInviteRoomId((currentRoomId) => (
+          currentRoomId === room.id ? null : currentRoomId
+        ))
+      }, 1800)
+    } catch (error) {
+      setRoomActionError(error.message || 'Could not copy the invite link. Please try again.')
+    } finally {
+      setCopyingInviteRoomId(null)
     }
   }
 
@@ -140,7 +184,7 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
 
         {roomActionError && <p className="room-action-error" role="alert">{roomActionError}</p>}
 
-        {rooms.length === 0 ? (
+        {accessibleRooms.length === 0 ? (
           <div className="empty-state">
             <div className="empty-art" aria-hidden="true">
               <span className="empty-art-line" />
@@ -158,13 +202,13 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
         ) : (
           <ul className="room-list">
             {visibleRooms.map((room) => {
-              const mode = String(room.mode).toLowerCase()
+              const mode = normalizeRoomMode(room.mode)
               const modeLabel = mode.charAt(0).toUpperCase() + mode.slice(1)
               const isOwner = room.ownerId === currentUserId
               return (
                 <li className={`room-item${editingRoomId === room.id ? ' room-item-editing' : ''}`} key={room.id}>
-                  <span className={`room-mark ${mode === 'solo' ? 'room-mark-solo' : mode === 'peer' ? 'room-mark-peer' : 'room-mark-live'}`} aria-hidden="true">
-                    {mode === 'solo' ? 'S' : mode === 'peer' ? 'P' : 'L'}
+                  <span className={`room-mark ${mode === 'peer' ? 'room-mark-peer' : 'room-mark-live'}`} aria-hidden="true">
+                    <ModeIcon mode={mode} />
                   </span>
                   {editingRoomId === room.id ? (
                     <form className="room-edit-form" onSubmit={(event) => handleEditSubmit(event, room.id)}>
@@ -208,6 +252,39 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                           ))}
                         </select>
                       </label>
+                      {editDetails.mode === 'live' && (
+                        <>
+                          <label className="room-edit-field">
+                            <span>Scenario</span>
+                            <select
+                              value={editDetails.scenario}
+                              onChange={(event) => setEditDetails({ ...editDetails, scenario: event.target.value })}
+                            >
+                              {liveScenarios.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                          </label>
+                          <label className="room-edit-field">
+                            <span>Persona</span>
+                            <select
+                              value={editDetails.persona}
+                              onChange={(event) => setEditDetails({ ...editDetails, persona: event.target.value })}
+                            >
+                              {livePersonas.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                          </label>
+                          <label className="hindi-help-option room-edit-hindi-help">
+                            <input
+                              type="checkbox"
+                              checked={editDetails.hindiHelp}
+                              onChange={(event) => setEditDetails({ ...editDetails, hindiHelp: event.target.checked })}
+                            />
+                            <span className="hindi-help-copy">
+                              <strong>Hindi help</strong>
+                              <small>One short Hindi explanation when you struggle.</small>
+                            </span>
+                          </label>
+                        </>
+                      )}
                       <div className="room-edit-actions">
                         <button className="room-action-button" type="submit" disabled={savingRoom}>
                           {savingRoom ? 'Saving...' : 'Save'}
@@ -230,13 +307,21 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                       <div className="room-details">
                         <h3>{room.topic}</h3>
                         <p>{room.language} <span>·</span> {room.level}</p>
+                        {mode === 'live' && (
+                          <div className="room-option-tags">
+                            {getOptionLabel(liveScenarios, room.scenario) && (
+                              <span className="mode-tag live-tag">{getOptionLabel(liveScenarios, room.scenario)}</span>
+                            )}
+                            {getOptionLabel(livePersonas, room.persona) && (
+                              <span className="mode-tag live-tag">{getOptionLabel(livePersonas, room.persona)}</span>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      <span className={`mode-tag ${mode === 'solo' ? 'solo-tag' : mode === 'peer' ? 'peer-tag' : 'live-tag'}`}>{modeLabel}</span>
-                      {mode === 'solo' && isOwner && (
-                        <Link className="room-open-link" to={`/rooms/${room.id}`} aria-label={`Open ${room.topic} solo room`}>
-                          Open <span aria-hidden="true">↗</span>
-                        </Link>
-                      )}
+                      <span className={`mode-tag ${mode === 'peer' ? 'peer-tag' : 'live-tag'}`}>{modeLabel}</span>
+                      <span className="mode-tag session-language-tag">
+                        {room.visibility === 'private' ? 'Private' : 'Public'}
+                      </span>
                       {mode === 'peer' && (
                         <Link className="room-open-link" to={`/peer/${room.id}`} aria-label={`Join ${room.topic} peer room`}>
                           Join <span aria-hidden="true">↗</span>
@@ -249,6 +334,20 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                       )}
                       {isOwner && (
                         <div className="room-owner-actions" role="group" aria-label={`Manage ${room.topic}`}>
+                          {mode === 'peer' && room.visibility === 'private' && (
+                            <button
+                              className="room-action-button"
+                              type="button"
+                              disabled={copyingInviteRoomId === room.id}
+                              onClick={() => handleCopyInvite(room)}
+                            >
+                              {copyingInviteRoomId === room.id
+                                ? 'Copying...'
+                                : copiedInviteRoomId === room.id
+                                  ? 'Copied'
+                                  : 'Copy invite link'}
+                            </button>
+                          )}
                           <button
                             className="room-action-button"
                             type="button"
@@ -276,7 +375,7 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
 
         <div className="rooms-note">
           <span className="note-mark" aria-hidden="true">i</span>
-          <p>Rooms are visible to signed-in users. Only their owners can edit or delete them; session summaries remain private.</p>
+          <p>You can see rooms you own and public Peer rooms. Only room owners can edit or delete rooms; session summaries remain private.</p>
         </div>
       </section>
 
@@ -289,14 +388,14 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
           <span className="rooms-caption">Newest first</span>
         </div>
         {sessions.length === 0 ? (
-          <p className="session-history-empty">Finish a solo practice to save its private summary here.</p>
+          <p className="session-history-empty">Finish a session to save its private summary here.</p>
         ) : (
           <ul className="room-list">
             {sessions.map((session) => {
               const room = rooms.find((item) => item.id === session.roomId)
               return (
                 <li className="room-item session-history-item" key={session.id}>
-                  <span className="room-mark room-mark-solo" aria-hidden="true">S</span>
+                  <span className="room-mark room-mark-session" aria-hidden="true">✓</span>
                   <div className="room-details">
                     <h3>{room?.topic || 'Practice session'}</h3>
                     <p>{formatSessionDate(session.createdAt)}</p>
@@ -315,9 +414,11 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                               <li key={phrase}>{phrase}: {count}</li>
                             ))}
                           </ul>
-                        ) : <p>No common filler words detected.</p>}
+                        ) : session.fillerTotal > 0
+                          ? <p>Phrase details were not saved.</p>
+                          : <p>No common filler words detected.</p>}
                         <strong>Grammar</strong>
-                        {session.feedbackStatus === 'pending' && <p>Feedback was still being processed when you left.</p>}
+                        {session.feedbackStatus === 'pending' && <p>Grammar notes are not saved in session history.</p>}
                         {session.feedbackStatus === 'empty' && <p>No transcript was available for feedback.</p>}
                         {session.feedbackStatus === 'error' && <p>Grammar feedback could not be generated.</p>}
                         {session.feedbackStatus === 'complete' && session.mistakes.length === 0 && <p>No clear grammar mistakes found.</p>}
@@ -334,7 +435,12 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                       </div>
                     </details>
                   </div>
-                  {room && <span className="mode-tag solo-tag">{room.language}</span>}
+                  <div className="session-history-tags">
+                    <span className={`mode-tag ${session.mode === 'peer' ? 'peer-tag' : 'live-tag'}`}>
+                      {session.mode === 'peer' ? 'Peer' : 'Live'}
+                    </span>
+                    <span className="mode-tag session-language-tag">{session.language}</span>
+                  </div>
                 </li>
               )
             })}

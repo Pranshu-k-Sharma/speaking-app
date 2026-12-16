@@ -29,11 +29,11 @@ export async function authenticatedApiFetch(path, options = {}) {
   return response
 }
 
-export async function createLiveToken({ language, level }) {
+export async function createLiveToken({ roomId }) {
   const response = await authenticatedApiFetch('/api/live/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ language, level }),
+    body: JSON.stringify({ roomId }),
   })
   const data = await response.json()
 

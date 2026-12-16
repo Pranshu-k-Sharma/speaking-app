@@ -143,7 +143,7 @@ function leaveVoiceRoom(socket) {
   socket.to(roomId).emit('voice:peer-left', { peerId: socket.id });
 }
 
-async function findPeerRoom(socket, roomId) {
+async function findPeerRoom(socket, roomId, inviteCode) {
   const supabaseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim();
   if (!supabaseUrl || !supabaseAnonKey) {
@@ -151,16 +151,19 @@ async function findPeerRoom(socket, roomId) {
   }
 
   try {
-    const roomUrl = new URL(`${supabaseUrl}/rest/v1/rooms`);
-    roomUrl.searchParams.set('select', 'id,mode');
-    roomUrl.searchParams.set('id', `eq.${roomId}`);
-    roomUrl.searchParams.set('limit', '1');
+    const rpcUrl = new URL(`${supabaseUrl}/rest/v1/rpc/authorize_peer_room`);
 
-    const response = await fetch(roomUrl, {
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
       headers: {
         apikey: supabaseAnonKey,
         authorization: `Bearer ${socket.data.accessToken}`,
+        'content-type': 'application/json',
       },
+      body: JSON.stringify({
+        p_room_id: roomId,
+        p_invite_code: inviteCode,
+      }),
       signal: AbortSignal.timeout(5000),
     });
 
@@ -179,7 +182,18 @@ async function findPeerRoom(socket, roomId) {
     if (!Array.isArray(rooms)) {
       return { error: 'Could not verify this room right now. Please try again.' };
     }
-    return { room: rooms[0] || null };
+    const room = rooms[0] || null;
+    if (
+      room
+      && (
+        room.id !== roomId
+        || room.mode !== 'peer'
+        || !['English', 'Hindi', 'Spanish'].includes(room.language)
+      )
+    ) {
+      return { error: 'Could not verify this room right now. Please try again.' };
+    }
+    return { room };
   } catch (error) {
     console.error('Supabase room verification request failed:', error.name || 'unknown error');
     return { error: 'Could not verify this room right now. Please try again.' };
@@ -236,6 +250,16 @@ io.on('connection', (socket) => {
       acknowledge?.({ ok: false, error: 'Invalid room ID.' });
       return;
     }
+    const inviteCode = typeof payload?.inviteCode === 'string'
+      ? payload.inviteCode.trim()
+      : null;
+    if (inviteCode && !/^[a-f0-9]{32}$/i.test(inviteCode)) {
+      acknowledge?.({
+        ok: false,
+        error: 'This room does not exist or is no longer available.',
+      });
+      return;
+    }
 
     if (socket.data.joinInProgress) {
       acknowledge?.({ ok: false, error: 'A room join is already being checked. Please wait.' });
@@ -244,7 +268,7 @@ io.on('connection', (socket) => {
 
     socket.data.joinInProgress = true;
     try {
-      const { room, error, code } = await findPeerRoom(socket, roomId);
+      const { room, error, code } = await findPeerRoom(socket, roomId, inviteCode);
       if (error) {
         acknowledge?.({ ok: false, error, code });
         if (code === 'AUTH_REQUIRED') {
@@ -258,16 +282,16 @@ io.on('connection', (socket) => {
         acknowledge?.({ ok: false, error: 'This room does not exist or is no longer available.' });
         return;
       }
-      if (room.mode !== 'peer') {
-        if (socket.data.voiceRoom === roomId) leaveVoiceRoom(socket);
-        acknowledge?.({ ok: false, error: 'This is not a peer practice room.' });
-        return;
-      }
 
       if (socket.data.voiceRoom === roomId) {
         const peerId = [...(io.sockets.adapter.rooms.get(roomId) || [])]
           .find((id) => id !== socket.id) || null;
-        acknowledge?.({ ok: true, peerId, shouldOffer: Boolean(peerId) });
+        acknowledge?.({
+          ok: true,
+          peerId,
+          shouldOffer: Boolean(peerId),
+          language: room.language,
+        });
         return;
       }
 
@@ -286,7 +310,12 @@ io.on('connection', (socket) => {
       leaveVoiceRoom(socket);
       socket.join(roomId);
       socket.data.voiceRoom = roomId;
-      acknowledge?.({ ok: true, peerId, shouldOffer: Boolean(peerId) });
+      acknowledge?.({
+        ok: true,
+        peerId,
+        shouldOffer: Boolean(peerId),
+        language: room.language,
+      });
       if (peerId) {
         socket.to(roomId).emit('voice:peer-joined', { peerId: socket.id });
       }

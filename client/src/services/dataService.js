@@ -1,4 +1,5 @@
 import { supabase } from './supabaseClient.js'
+import { DEFAULT_LIVE_PERSONA, DEFAULT_LIVE_SCENARIO, normalizeLiveRoomOptions, validateLiveRoomOptions } from './roomOptions.js'
 
 function getClient() {
   if (!supabase) {
@@ -8,6 +9,11 @@ function getClient() {
 }
 
 export function mapRoom(row) {
+  const liveOptions = normalizeLiveRoomOptions({
+    scenario: row.scenario,
+    persona: row.persona,
+    hindiHelp: row.hindi_help,
+  })
   return {
     id: row.id,
     ownerId: row.owner_id,
@@ -15,8 +21,18 @@ export function mapRoom(row) {
     level: row.level,
     topic: row.topic,
     mode: row.mode,
+    visibility: row.visibility,
+    ...liveOptions,
     createdAt: row.created_at,
   }
+}
+
+export function canUserSeeRoom(room, userId) {
+  if (!room || !userId) return false
+
+  const ownerId = room.ownerId ?? room.owner_id
+  const mode = String(room.mode || '').toLowerCase()
+  return ownerId === userId || (mode === 'peer' && room.visibility === 'public')
 }
 
 function mapSession(row) {
@@ -24,6 +40,8 @@ function mapSession(row) {
     id: row.id,
     ownerId: row.owner_id,
     roomId: row.room_id,
+    mode: row.mode,
+    language: row.language,
     speakingSeconds: row.speaking_seconds,
     speakingTimeEstimated: row.speaking_time_estimated,
     fillerItems: row.filler_items,
@@ -34,14 +52,10 @@ function mapSession(row) {
   }
 }
 
-function feedbackStatusForDatabase(status) {
-  return status === 'loading' ? 'pending' : status
-}
-
 export async function listRooms() {
   const { data, error } = await getClient()
     .from('rooms')
-    .select('id, owner_id, language, level, topic, mode, created_at')
+    .select('id, owner_id, language, level, topic, mode, visibility, scenario, persona, hindi_help, created_at')
     .order('created_at', { ascending: false })
 
   if (error) throw new Error(`Could not load rooms: ${error.message}`)
@@ -49,6 +63,23 @@ export async function listRooms() {
 }
 
 export async function createRoom(ownerId, details) {
+  const liveOptions = details.mode === 'live'
+    ? normalizeLiveRoomOptions(details)
+    : {
+      scenario: DEFAULT_LIVE_SCENARIO,
+      persona: DEFAULT_LIVE_PERSONA,
+      hindiHelp: false,
+    }
+  if (details.mode === 'live') validateLiveRoomOptions(liveOptions)
+  const visibility = details.mode === 'live'
+    ? 'private'
+    : details.visibility === undefined
+      ? 'public'
+      : details.visibility
+  if (!['public', 'private'].includes(visibility)) {
+    throw new Error('Room visibility must be public or private.')
+  }
+
   const { data, error } = await getClient()
     .from('rooms')
     .insert({
@@ -57,8 +88,12 @@ export async function createRoom(ownerId, details) {
       level: details.level,
       topic: details.topic,
       mode: details.mode,
+      visibility,
+      scenario: liveOptions.scenario,
+      persona: liveOptions.persona,
+      hindi_help: liveOptions.hindiHelp,
     })
-    .select('id, owner_id, language, level, topic, mode, created_at')
+    .select('id, owner_id, language, level, topic, mode, visibility, scenario, persona, hindi_help, created_at')
     .single()
 
   if (error) throw new Error(`Could not create room: ${error.message}`)
@@ -66,17 +101,26 @@ export async function createRoom(ownerId, details) {
 }
 
 export async function updateRoom(ownerId, roomId, details) {
+  const updates = {
+    language: details.language,
+    level: details.level,
+    topic: details.topic,
+    mode: details.mode,
+  }
+  if (details.mode === 'live') {
+    const liveOptions = normalizeLiveRoomOptions(details)
+    validateLiveRoomOptions(liveOptions)
+    updates.scenario = liveOptions.scenario
+    updates.persona = liveOptions.persona
+    updates.hindi_help = liveOptions.hindiHelp
+  }
+
   const { data, error } = await getClient()
     .from('rooms')
-    .update({
-      language: details.language,
-      level: details.level,
-      topic: details.topic,
-      mode: details.mode,
-    })
+    .update(updates)
     .eq('id', roomId)
     .eq('owner_id', ownerId)
-    .select('id, owner_id, language, level, topic, mode, created_at')
+    .select('id, owner_id, language, level, topic, mode, visibility, scenario, persona, hindi_help, created_at')
     .single()
 
   if (error) throw new Error(`Could not update room: ${error.message}`)
@@ -98,7 +142,7 @@ export async function deleteRoom(ownerId, roomId) {
 export async function listSessions(ownerId) {
   const { data, error } = await getClient()
     .from('sessions')
-    .select('id, owner_id, room_id, speaking_seconds, speaking_time_estimated, filler_items, filler_total, grammar_mistakes, feedback_status, created_at')
+    .select('id, owner_id, room_id, mode, language, speaking_seconds, speaking_time_estimated, filler_items, filler_total, grammar_mistakes, feedback_status, created_at')
     .eq('owner_id', ownerId)
     .order('created_at', { ascending: false })
     .limit(100)
@@ -108,41 +152,52 @@ export async function listSessions(ownerId) {
 }
 
 export async function createSession(ownerId, roomId, summary) {
+  let mode = summary.mode
+  let language = summary.language
+
+  if (!mode || !language) {
+    const { data: room, error: roomError } = await getClient()
+      .from('rooms')
+      .select('mode, language')
+      .eq('id', roomId)
+      .single()
+
+    if (roomError) throw new Error(`Could not load session room: ${roomError.message}`)
+    mode = mode || room.mode
+    language = language || room.language
+  }
+
+  if (!['live', 'peer'].includes(mode)) {
+    throw new Error('Session mode must be live or peer.')
+  }
+  if (!['English', 'Hindi', 'Spanish'].includes(language)) {
+    throw new Error('Session language is not supported.')
+  }
+
   const { data, error } = await getClient()
     .from('sessions')
     .insert({
       owner_id: ownerId,
       room_id: roomId,
+      mode,
+      language,
       speaking_seconds: summary.speakingSeconds,
-      speaking_time_estimated: summary.speakingTimeEstimated,
-      filler_items: summary.fillerItems,
       filler_total: summary.fillerTotal,
-      grammar_mistakes: summary.mistakes,
-      feedback_status: feedbackStatusForDatabase(summary.feedbackStatus),
     })
-    .select('id, owner_id, room_id, speaking_seconds, speaking_time_estimated, filler_items, filler_total, grammar_mistakes, feedback_status, created_at')
+    .select('id, owner_id, room_id, mode, language, speaking_seconds, speaking_time_estimated, filler_items, filler_total, grammar_mistakes, feedback_status, created_at')
     .single()
 
   if (error) throw new Error(`Could not save session: ${error.message}`)
   return mapSession(data)
 }
 
-export async function updateSession(ownerId, sessionId, summary) {
+export async function getRoomInviteCode(roomId) {
   const { data, error } = await getClient()
-    .from('sessions')
-    .update({
-      speaking_seconds: summary.speakingSeconds,
-      speaking_time_estimated: summary.speakingTimeEstimated,
-      filler_items: summary.fillerItems,
-      filler_total: summary.fillerTotal,
-      grammar_mistakes: summary.mistakes,
-      feedback_status: feedbackStatusForDatabase(summary.feedbackStatus),
-    })
-    .eq('id', sessionId)
-    .eq('owner_id', ownerId)
-    .select('id, owner_id, room_id, speaking_seconds, speaking_time_estimated, filler_items, filler_total, grammar_mistakes, feedback_status, created_at')
+    .from('room_invites')
+    .select('code')
+    .eq('room_id', roomId)
     .single()
 
-  if (error) throw new Error(`Could not update session: ${error.message}`)
-  return mapSession(data)
+  if (error) throw new Error(`Could not load the room invite: ${error.message}`)
+  return data.code
 }

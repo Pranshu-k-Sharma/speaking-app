@@ -25,7 +25,7 @@ If you are developing a production application, we recommend using TypeScript wi
 6. Sign up with email/password or continue with Google. If email confirmation is enabled, confirm your address before signing in.
 
 The browser uses only the Supabase anon/publishable key. RLS protects profile, room, and session records; never put a service-role key in the client.
-Raw session transcripts are not stored. Saved grammar feedback may contain short quoted mistake fragments, along with summary metrics.
+Live session transcripts are sent to the feedback service after a session ends, but are never stored. Live session records save only speaking duration and filler-word count. Existing saved grammar feedback may contain short quoted mistake fragments.
 The final migration adds `rooms` to `supabase_realtime`; the rooms page subscribes only to changes owned by the signed-in user and shows a connection status.
 
 ## Free WebRTC TURN relay

@@ -5,33 +5,23 @@ import CreateRoomPage from './pages/CreateRoomPage.jsx'
 import LivePracticePage from './pages/LivePracticePage.jsx'
 import PeerCallPage from './pages/PeerCallPage.jsx'
 import RoomsPage from './pages/RoomsPage.jsx'
-import SoloPracticePage from './pages/SoloPracticePage.jsx'
-import { createRoom as insertRoom, createSession, deleteRoom, listRooms, listSessions, mapRoom, updateRoom, updateSession } from './services/dataService.js'
+import { canUserSeeRoom, createRoom as insertRoom, createSession, deleteRoom, listRooms, listSessions, mapRoom, updateRoom } from './services/dataService.js'
 import { supabase, supabaseConfigError } from './services/supabaseClient.js'
 import './App.css'
 
-function SoloRoomRoute({ rooms, onSaveSession, onUpdateSession }) {
-  const { roomId } = useParams()
-  const room = rooms.find((item) => String(item.id) === roomId && String(item.mode).toLowerCase() === 'solo')
-
-  return room
-    ? <SoloPracticePage room={room} onSaveSession={onSaveSession} onUpdateSession={onUpdateSession} />
-    : <Navigate to="/rooms" replace />
-}
-
-function PeerRoomRoute({ rooms }) {
+function PeerRoomRoute({ rooms, onSaveSession }) {
   const { roomId } = useParams()
   const room = rooms.find((item) => String(item.id) === roomId && String(item.mode).toLowerCase() === 'peer')
 
-  return <PeerCallPage roomId={roomId} room={room} />
+  return <PeerCallPage key={roomId} roomId={roomId} room={room} onSaveSession={onSaveSession} />
 }
 
-function LiveRoomRoute({ rooms }) {
+function LiveRoomRoute({ rooms, onSaveSession }) {
   const { roomId } = useParams()
   const room = rooms.find((item) => String(item.id) === roomId && String(item.mode).toLowerCase() === 'live')
 
   return room
-    ? <LivePracticePage room={room} />
+    ? <LivePracticePage room={room} onSaveSession={onSaveSession} />
     : <Navigate to="/rooms" replace />
 }
 
@@ -119,7 +109,7 @@ function App() {
         let loadedRooms
         do {
           version = roomEventVersion
-          loadedRooms = await listRooms()
+          loadedRooms = (await listRooms()).filter((room) => canUserSeeRoom(room, user.id))
         } while (active && version !== roomEventVersion)
 
         if (!active) return
@@ -152,13 +142,20 @@ function App() {
         table: 'rooms',
       }, (payload) => {
         if (!active) return
-        roomEventVersion += 1
 
         if (payload.eventType === 'DELETE') {
-          setRooms((currentRooms) => currentRooms.filter((room) => room.id !== payload.old.id))
+          const deletedRoomId = payload.old?.id
+          if (!deletedRoomId) return
+          roomEventVersion += 1
+          setRooms((currentRooms) => {
+            if (!currentRooms.some((room) => room.id === deletedRoomId)) return currentRooms
+            return currentRooms.filter((room) => room.id !== deletedRoomId)
+          })
           return
         }
 
+        if (!canUserSeeRoom(payload.new, user.id)) return
+        roomEventVersion += 1
         const room = mapRoom(payload.new)
         setRooms((currentRooms) => [
           ...currentRooms.filter((item) => item.id !== room.id),
@@ -241,14 +238,6 @@ function App() {
     return session
   }
 
-  async function handleUpdateSession(sessionId, summary) {
-    const session = await updateSession(user.id, sessionId, summary)
-    setSessions((currentSessions) => currentSessions.map((item) => (
-      item.id === session.id ? session : item
-    )))
-    return session
-  }
-
   async function handleSignOut() {
     setActionError('')
     try {
@@ -324,12 +313,12 @@ function App() {
                   />
                 )}
               />
+              <Route path="/rooms/:roomId" element={<Navigate to="/rooms" replace />} />
+              <Route path="/live/:roomId" element={<LiveRoomRoute rooms={rooms} onSaveSession={handleSaveSession} />} />
               <Route
-                path="/rooms/:roomId"
-                element={<SoloRoomRoute rooms={rooms} onSaveSession={handleSaveSession} onUpdateSession={handleUpdateSession} />}
+                path="/peer/:roomId"
+                element={<PeerRoomRoute rooms={rooms} onSaveSession={handleSaveSession} />}
               />
-              <Route path="/live/:roomId" element={<LiveRoomRoute rooms={rooms} />} />
-              <Route path="/peer/:roomId" element={<PeerRoomRoute rooms={rooms} />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </>

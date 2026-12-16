@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { createLiveToken, releaseLiveSession } from '../services/chatService.js'
+import SessionSummary from '../components/SessionSummary.jsx'
+import { authenticatedApiFetch, createLiveToken, releaseLiveSession } from '../services/chatService.js'
+import { summarizeFillers } from '../services/sessionSummary.js'
 import livePcmCaptureWorkletUrl from '../worklets/livePcmCapture.js?url&no-inline'
 
 const INPUT_SAMPLE_RATE = 16000
@@ -65,14 +67,18 @@ function getAudioNoticePreference() {
   }
 }
 
-function LivePracticePage({ room }) {
+function LivePracticePage({ room, onSaveSession }) {
   const [status, setStatus] = useState('ready')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [sessionSummary, setSessionSummary] = useState(null)
+  const [summarySaveStatus, setSummarySaveStatus] = useState('idle')
+  const [summarySaveError, setSummarySaveError] = useState('')
   const [audioNoticePreference, setAudioNoticePreference] = useState(getAudioNoticePreference)
   const [remainingSeconds, setRemainingSeconds] = useState(SESSION_LIMIT_MS / 1000)
   const [conversation, setConversation] = useState([])
   const conversationRef = useRef(null)
+  const conversationMessagesRef = useRef([])
   const captureStreamRef = useRef(null)
   const captureContextRef = useRef(null)
   const playbackContextRef = useRef(null)
@@ -88,6 +94,9 @@ function LivePracticePage({ room }) {
   const inactivityTimerRef = useRef(null)
   const connectionTimerRef = useRef(null)
   const sessionEndTimeRef = useRef(0)
+  const sessionStartedAtRef = useRef(null)
+  const speakingDurationMsRef = useRef(0)
+  const summaryRequestIdRef = useRef(0)
   const sessionIdRef = useRef(0)
   const mountedRef = useRef(true)
   const setupCompleteRef = useRef(false)
@@ -141,11 +150,97 @@ function LivePracticePage({ room }) {
     })
   }
 
+  async function saveSessionSummary(summaryRequestId, summary) {
+    try {
+      await onSaveSession(room.id, summary)
+      if (!mountedRef.current || summaryRequestIdRef.current !== summaryRequestId) return
+      setSummarySaveStatus('saved')
+    } catch (saveError) {
+      if (!mountedRef.current || summaryRequestIdRef.current !== summaryRequestId) return
+      setSummarySaveStatus('error')
+      setSummarySaveError(saveError.message || 'Could not save this session summary.')
+    }
+  }
+
+  async function requestGrammarFeedback(summaryRequestId, transcript) {
+    try {
+      const response = await authenticatedApiFetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript, language: room.language }),
+      })
+      let data = null
+      try {
+        data = await response.json()
+      } catch {
+        data = null
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data?.error
+          || (response.status === 429
+            ? 'Grammar feedback is temporarily rate-limited.'
+            : 'Grammar feedback could not be generated.'),
+        )
+      }
+      if (!Array.isArray(data?.mistakes)) {
+        throw new Error('The feedback service returned an unexpected response.')
+      }
+
+      if (!mountedRef.current || summaryRequestIdRef.current !== summaryRequestId) return
+      setSessionSummary((current) => current && ({
+        ...current,
+        mistakes: data.mistakes,
+        feedbackStatus: 'complete',
+      }))
+    } catch (feedbackError) {
+      if (!mountedRef.current || summaryRequestIdRef.current !== summaryRequestId) return
+      setSessionSummary((current) => current && ({
+        ...current,
+        feedbackStatus: 'error',
+        feedbackError: `${feedbackError.message || 'Grammar feedback could not be generated.'} Your session summary is still available.`,
+      }))
+    }
+  }
+
+  function finishSessionSummary(messages) {
+    const transcript = messages
+      .filter((message) => message.role === 'you')
+      .map((message) => message.text.trim())
+      .filter(Boolean)
+      .join(' ')
+    const fillerItems = summarizeFillers(transcript, room.language)
+    const summary = {
+      speakingSeconds: Math.ceil(speakingDurationMsRef.current / 1000),
+      speakingTimeEstimated: false,
+      fillerItems,
+      fillerTotal: fillerItems.reduce((total, item) => total + item.count, 0),
+      mistakes: [],
+      feedbackStatus: transcript ? 'loading' : 'empty',
+      feedbackError: '',
+    }
+    const summaryRequestId = summaryRequestIdRef.current + 1
+    summaryRequestIdRef.current = summaryRequestId
+
+    setSessionSummary(summary)
+    setSummarySaveStatus('saving')
+    setSummarySaveError('')
+
+    void saveSessionSummary(summaryRequestId, summary)
+    if (transcript) {
+      void requestGrammarFeedback(summaryRequestId, transcript)
+    }
+  }
+
   function stopSession({ errorMessage = '', noticeMessage = '', updateState = true } = {}) {
+    const sessionStartedAt = sessionStartedAtRef.current
+    const endedMessages = conversationMessagesRef.current
     sessionIdRef.current += 1
     setupCompleteRef.current = false
     turnCompleteRef.current = false
     clearSessionTimers()
+    sessionStartedAtRef.current = null
 
     const leaseId = leaseIdRef.current
     leaseIdRef.current = null
@@ -201,6 +296,9 @@ function LivePracticePage({ room }) {
       setRemainingSeconds(0)
       setError(errorMessage)
       setNotice(noticeMessage)
+      if (sessionStartedAt !== null) {
+        finishSessionSummary(endedMessages)
+      }
     }
   }
 
@@ -219,6 +317,7 @@ function LivePracticePage({ room }) {
 
   function startSessionTimers(sessionId) {
     sessionEndTimeRef.current = Date.now() + SESSION_LIMIT_MS
+    sessionStartedAtRef.current = Date.now()
     setRemainingSeconds(SESSION_LIMIT_MS / 1000)
     sessionLimitTimerRef.current = window.setTimeout(() => {
       if (sessionIdRef.current === sessionId) {
@@ -239,15 +338,17 @@ function LivePracticePage({ room }) {
       messageIdRef.current = `${role}-${messageSequenceRef.current}`
     }
     const id = messageIdRef.current
-    setConversation((current) => {
-      const existing = current.find((message) => message.id === id)
-      if (!existing) return [...current, { id, role, text }]
-      return current.map((message) => (
+    const current = conversationMessagesRef.current
+    const existing = current.find((message) => message.id === id)
+    const next = !existing
+      ? [...current, { id, role, text }]
+      : current.map((message) => (
         message.id === id
           ? { ...message, text: append ? message.text + text : text }
           : message
       ))
-    })
+    conversationMessagesRef.current = next
+    setConversation(next)
   }
 
   function flushPlayback() {
@@ -363,7 +464,14 @@ function LivePracticePage({ room }) {
     messageSequenceRef.current = 0
     userMessageIdRef.current = null
     assistantMessageIdRef.current = null
+    conversationMessagesRef.current = []
     setConversation([])
+    summaryRequestIdRef.current += 1
+    setSessionSummary(null)
+    setSummarySaveStatus('idle')
+    setSummarySaveError('')
+    sessionStartedAtRef.current = null
+    speakingDurationMsRef.current = 0
     setError('')
     setNotice('')
     setRemainingSeconds(SESSION_LIMIT_MS / 1000)
@@ -422,7 +530,10 @@ function LivePracticePage({ room }) {
         const currentSocket = socketRef.current
         if (!currentSocket || currentSocket.readyState !== WebSocket.OPEN) return
 
-        if (event.data.rms > 0.008) resetInactivityTimer(sessionId)
+        if (event.data.rms > 0.008) {
+          speakingDurationMsRef.current += (event.data.pcmBuffer.byteLength / 2 / INPUT_SAMPLE_RATE) * 1000
+          resetInactivityTimer(sessionId)
+        }
         try {
           if (currentSocket.bufferedAmount > 1024 * 1024) {
             stopSession({ errorMessage: 'The connection cannot keep up with the audio stream. Check your network and try again.' })
@@ -442,8 +553,7 @@ function LivePracticePage({ room }) {
       }
 
       const { token, model, leaseId } = await createLiveToken({
-        language: room.language,
-        level: room.level,
+        roomId: room.id,
       })
       if (sessionIdRef.current !== sessionId) {
         releaseLease(leaseId)
@@ -462,7 +572,6 @@ function LivePracticePage({ room }) {
       socket.onopen = () => {
         if (sessionIdRef.current !== sessionId) return
         const modelName = model.startsWith('models/') ? model : `models/${model}`
-        const systemInstruction = `You are a friendly speaking partner. Speak in ${room.language} at a level appropriate for a ${room.level} learner. Reply in 1-3 short sentences and ask exactly one follow-up question per turn.`
         try {
           socket.send(JSON.stringify({
             setup: {
@@ -470,9 +579,6 @@ function LivePracticePage({ room }) {
               generationConfig: { responseModalities: ['AUDIO'] },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
-              systemInstruction: {
-                parts: [{ text: systemInstruction }],
-              },
             },
           }))
         } catch {
@@ -579,7 +685,7 @@ function LivePracticePage({ room }) {
         {!hasAcceptedAudioNotice && (
           <div className="live-audio-notice" role="note">
             <strong>Before your first Live session</strong>
-            <p>Your microphone audio is sent to Google for real-time processing. The transcript stays in this page's memory and is not saved by this app.</p>
+            <p>Your microphone audio is sent to Google for real-time processing. At session end, your spoken transcript is sent to our feedback service for grammar notes. The transcript is not saved by this app.</p>
             {storageWarning && <p className="live-storage-warning">{storageWarning}</p>}
             <button className="create-button" type="button" onClick={acceptAudioNotice}>
               I understand
@@ -624,8 +730,16 @@ function LivePracticePage({ room }) {
             </button>
           )}
         </div>
-        <p className="transcript-footnote">Live audio is processed by Google. Conversation text stays in memory on this device and is cleared when you leave this page.</p>
+        <p className="transcript-footnote">Live audio is processed by Google. At session end, your spoken transcript is sent to our feedback service for grammar notes, but it is never saved by this app and is cleared when you leave.</p>
       </section>
+      {sessionSummary && (
+        <SessionSummary
+          language={room.language}
+          summary={sessionSummary}
+          saveStatus={summarySaveStatus}
+          saveError={summarySaveError}
+        />
+      )}
     </>
   )
 }

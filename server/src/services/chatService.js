@@ -6,30 +6,6 @@ function createClient() {
   return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 }
 
-async function createChatReply({ transcript, history, language, level }) {
-  const contents = history.flatMap(({ user, assistant }) => [
-    { role: 'user', parts: [{ text: user }] },
-    { role: 'model', parts: [{ text: assistant }] },
-  ]);
-  contents.push({ role: 'user', parts: [{ text: transcript }] });
-
-  const response = await createClient().models.generateContent({
-    model,
-    contents,
-    config: {
-      systemInstruction: `You are a friendly speaking partner. Reply in ${language}, using vocabulary and complexity appropriate for a ${level} learner. Keep replies to 1-3 short sentences, ask one follow-up question per turn, and do not lecture. Corrections should be saved for end-of-session feedback; do not correct the learner during the conversation.`,
-      maxOutputTokens: 120,
-    },
-  });
-
-  const reply = response.text?.trim();
-  if (!reply) {
-    throw new Error('The model returned an empty reply.');
-  }
-
-  return reply;
-}
-
 async function createGrammarFeedback({ transcript, language }) {
   const response = await createClient().models.generateContent({
     model,
@@ -63,4 +39,4 @@ async function createGrammarFeedback({ transcript, language }) {
   return feedback.mistakes;
 }
 
-module.exports = { createChatReply, createGrammarFeedback };
+module.exports = { createGrammarFeedback };
