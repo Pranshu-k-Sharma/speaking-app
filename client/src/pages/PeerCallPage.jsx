@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import ProfileAvatar from '../components/ProfileAvatar.jsx'
+import { DEFAULT_PROFILE, normalizeProfile } from '../services/profileService.js'
+import { getApiBaseUrl } from '../services/apiUrl.js'
 import { io } from 'socket.io-client'
 import { getRoomInviteCode } from '../services/dataService.js'
 import { supabase } from '../services/supabaseClient.js'
@@ -77,7 +80,7 @@ async function loadIceConfiguration() {
   }
 }
 
-function PeerCallPage({ roomId, room, onSaveSession }) {
+function PeerCallPage({ roomId, room, profile, onSaveSession }) {
   const [callStatus, setCallStatus] = useState('Ready to join')
   const [error, setError] = useState('')
   const [isInCall, setIsInCall] = useState(false)
@@ -92,6 +95,7 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
   const [audioStatsUnavailable, setAudioStatsUnavailable] = useState(false)
   const [inviteCopied, setInviteCopied] = useState(false)
   const [partnerPresent, setPartnerPresent] = useState(false)
+  const [partnerProfile, setPartnerProfile] = useState({ ...DEFAULT_PROFILE })
   const [remoteStream, setRemoteStream] = useState(null)
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false)
   const [turnRelayReady, setTurnRelayReady] = useState(false)
@@ -114,8 +118,6 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
   const onSaveSessionRef = useRef(onSaveSession)
   roomIdRef.current = roomId
   onSaveSessionRef.current = onSaveSession
-
-  const apiBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
   useLayoutEffect(() => {
     const inviteCode = window.location.hash.slice(1)
@@ -228,6 +230,7 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
     peerConnectionRef.current = null
     localStreamRef.current = null
     peerIdRef.current = null
+    setPartnerProfile({ ...DEFAULT_PROFILE })
     pendingCandidatesRef.current = []
     callStartedAtRef.current = null
     setSocketStatus('disconnected')
@@ -299,6 +302,15 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
 
   async function startCall() {
     if (startingRef.current || socketRef.current) return
+    let apiBaseUrl
+    try {
+      apiBaseUrl = getApiBaseUrl()
+    } catch (configurationError) {
+      setError(configurationError.message)
+      setCallStatus('Unable to prepare connection')
+      return
+    }
+
     startingRef.current = true
     setIsStarting(true)
     setError('')
@@ -444,6 +456,7 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
           }
 
           peerIdRef.current = result.peerId
+          setPartnerProfile(normalizeProfile(result))
           sessionLanguageRef.current = result.language || sessionLanguageRef.current
           if (sessionLanguageRef.current) setCallLanguage(sessionLanguageRef.current)
           setPartnerPresent(Boolean(result.peerId))
@@ -487,8 +500,9 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
           setCallStatus('Reconnecting to room')
         }
       })
-      socket.on('voice:peer-joined', ({ peerId }) => {
+      socket.on('voice:peer-joined', ({ peerId, username, avatar_key }) => {
         peerIdRef.current = peerId
+        setPartnerProfile(normalizeProfile({ username, avatar_key }))
         setPartnerPresent(true)
         setCallStatus('Partner joined. Connecting...')
       })
@@ -540,6 +554,7 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
         setCallDuration(0)
         setPartnerPresent(false)
         setPartnerMuted(false)
+        setPartnerProfile({ ...DEFAULT_PROFILE })
         setRemoteStream(null)
         setHasRemoteAudioTrack(false)
         setCallStatus('Waiting for a second person')
@@ -633,14 +648,14 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
 
         <div className="participant-stage">
           <div className={`participant${isInCall ? ' participant-local' : ''}`}>
-            <span className="participant-avatar" aria-hidden="true">Y</span>
-            <strong>You</strong>
+            <ProfileAvatar profile={profile} className="participant-avatar" />
+            <strong>{profile?.username || 'Guest'}</strong>
             <span className="participant-caption">{isStarting ? 'Requesting microphone' : isInCall ? (isMuted ? 'Microphone muted' : 'Microphone on') : 'Not connected'}</span>
           </div>
           <div className="stage-divider" aria-hidden="true"><span>↔</span></div>
           <div className={`participant${partnerPresent ? ' participant-remote' : ''}`}>
-            <span className="participant-avatar partner-avatar" aria-hidden="true">{partnerPresent ? 'P' : '+'}</span>
-            <strong>{partnerPresent ? 'Partner' : 'Waiting for partner'}</strong>
+            <ProfileAvatar profile={partnerProfile} className="participant-avatar partner-avatar" />
+            <strong>{partnerPresent ? partnerProfile.username : 'Waiting for partner'}</strong>
             <span className="participant-caption">{partnerPresent ? (partnerMuted ? 'Microphone muted' : callStatus === 'Connected' ? 'Connected' : 'Joining the call') : 'Share the room invite'}</span>
           </div>
         </div>
@@ -692,8 +707,8 @@ function PeerCallPage({ roomId, room, onSaveSession }) {
               : `Packets lost: ${remoteAudioStats?.packetsLost ?? '—'} · Jitter: ${remoteAudioStats?.jitter == null ? '—' : `${(remoteAudioStats.jitter * 1000).toFixed(1)} ms`}`}
           </p>
         </div>
-        <p className="peer-call-note">Allow microphone access to join. Calls use WebRTC audio; your microphone stream is not recorded by this app.</p>
-        {!turnRelayReady && <p className="turn-relay-note">TURN relay is not configured. Calls may fail on restrictive networks; add free Open Relay credentials to client/.env.local.</p>}
+        <p className="peer-call-note">Allow microphone access to join. Calls are peer-to-peer and not recorded by this app.</p>
+        {import.meta.env.DEV && !turnRelayReady && <p className="turn-relay-note">TURN relay is not configured. Calls may fail on restrictive networks; add free Open Relay credentials to client/.env.local.</p>}
         <audio ref={remoteAudioRef} autoPlay playsInline />
       </section>
     </>

@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import ModeIcon from '../components/ModeIcon.jsx'
+import ProfileAvatar from '../components/ProfileAvatar.jsx'
 import { getRoomInviteCode } from '../services/dataService.js'
+import { DEFAULT_PROFILE, listPublicProfiles } from '../services/profileService.js'
 import { DEFAULT_LIVE_PERSONA, DEFAULT_LIVE_SCENARIO, livePersonas, liveScenarios, validateLiveRoomOptions } from '../services/roomOptions.js'
 import { formatDuration } from '../services/sessionSummary.js'
 
@@ -24,7 +26,7 @@ function formatSessionDate(value) {
   })
 }
 
-function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpdateRoom, onDeleteRoom }) {
+function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, currentProfile, onUpdateRoom, onDeleteRoom }) {
   const [languageFilter, setLanguageFilter] = useState('')
   const [levelFilter, setLevelFilter] = useState('')
   const [modeFilter, setModeFilter] = useState('')
@@ -35,6 +37,29 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
   const [copyingInviteRoomId, setCopyingInviteRoomId] = useState(null)
   const [copiedInviteRoomId, setCopiedInviteRoomId] = useState(null)
   const [roomActionError, setRoomActionError] = useState('')
+  const [ownerProfiles, setOwnerProfiles] = useState({})
+  const [ownerProfileError, setOwnerProfileError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    const otherOwnerIds = [...new Set(rooms
+      .map((room) => room.ownerId)
+      .filter((ownerId) => ownerId && ownerId !== currentUserId))]
+    listPublicProfiles(otherOwnerIds)
+      .then((loadedProfiles) => {
+        if (active) {
+          setOwnerProfiles((current) => ({ ...current, ...loadedProfiles }))
+          setOwnerProfileError('')
+        }
+      })
+      .catch((error) => {
+        if (active) setOwnerProfileError(error.message || 'Could not load room owner profiles.')
+      })
+
+    return () => {
+      active = false
+    }
+  }, [rooms, currentUserId])
 
   const accessibleRooms = rooms.filter((room) => (
     room.ownerId === currentUserId
@@ -183,6 +208,7 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
         </div>
 
         {roomActionError && <p className="room-action-error" role="alert">{roomActionError}</p>}
+        {ownerProfileError && <p className="profile-error" role="alert">{ownerProfileError}</p>}
 
         {accessibleRooms.length === 0 ? (
           <div className="empty-state">
@@ -307,6 +333,10 @@ function RoomsPage({ rooms, sessions, roomsRealtimeStatus, currentUserId, onUpda
                       <div className="room-details">
                         <h3>{room.topic}</h3>
                         <p>{room.language} <span>·</span> {room.level}</p>
+                        <div className="room-owner-profile">
+                          <ProfileAvatar profile={room.ownerId === currentUserId ? currentProfile : ownerProfiles[room.ownerId] || DEFAULT_PROFILE} className="room-owner-avatar" />
+                          <span>{room.ownerId === currentUserId ? currentProfile.username : ownerProfiles[room.ownerId]?.username || 'Guest'}</span>
+                        </div>
                         {mode === 'live' && (
                           <div className="room-option-tags">
                             {getOptionLabel(liveScenarios, room.scenario) && (

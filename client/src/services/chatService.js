@@ -1,6 +1,6 @@
 import { supabase } from './supabaseClient.js'
+import { getApiBaseUrl } from './apiUrl.js'
 
-const apiBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 const signInAgainMessage = 'Your session has expired. Please sign in again.'
 
 export async function authenticatedApiFetch(path, options = {}) {
@@ -17,7 +17,7 @@ export async function authenticatedApiFetch(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${accessToken}`)
 
-  const response = await fetch(`${apiBaseUrl}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...options,
     headers,
   })

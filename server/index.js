@@ -17,6 +17,7 @@ const chatRouter = require('./src/routes/chat');
 const liveRouter = require('./src/routes/live');
 const { verifySupabaseAccessToken } = require('./src/services/supabaseAuth');
 const { readPositiveInteger } = require('./src/services/rateLimitConfig');
+const { DEFAULT_PUBLIC_PROFILE, getPublicProfile } = require('./src/services/publicProfiles');
 
 const app = express();
 const server = createServer(app);
@@ -104,6 +105,18 @@ function consumeJoinRateLimits(socket) {
   joinAttemptsByUser.set(socket.data.userId, userResult.bucket);
 
   return Math.max(socketResult.retryAfterSeconds, userResult.retryAfterSeconds);
+}
+
+function getPeerPublicProfile(socket) {
+  const profile = socket?.data?.publicProfile;
+  return {
+    username: typeof profile?.username === 'string'
+      ? profile.username
+      : DEFAULT_PUBLIC_PROFILE.username,
+    avatar_key: typeof profile?.avatar_key === 'string'
+      ? profile.avatar_key
+      : DEFAULT_PUBLIC_PROFILE.avatar_key,
+  };
 }
 
 app.use(cors(corsOptions));
@@ -286,12 +299,19 @@ io.on('connection', (socket) => {
       if (socket.data.voiceRoom === roomId) {
         const peerId = [...(io.sockets.adapter.rooms.get(roomId) || [])]
           .find((id) => id !== socket.id) || null;
-        acknowledge?.({
+        socket.data.publicProfile = await getPublicProfile(
+          socket.data.userId,
+          socket.data.accessToken,
+        );
+        const peer = peerId && io.sockets.sockets.get(peerId);
+        const result = {
           ok: true,
           peerId,
           shouldOffer: Boolean(peerId),
           language: room.language,
-        });
+        };
+        if (peerId) Object.assign(result, getPeerPublicProfile(peer));
+        acknowledge?.(result);
         return;
       }
 
@@ -307,17 +327,28 @@ io.on('connection', (socket) => {
         return;
       }
 
+      const publicProfile = await getPublicProfile(
+        socket.data.userId,
+        socket.data.accessToken,
+      );
+      socket.data.publicProfile = publicProfile;
       leaveVoiceRoom(socket);
       socket.join(roomId);
       socket.data.voiceRoom = roomId;
-      acknowledge?.({
+      const result = {
         ok: true,
         peerId,
         shouldOffer: Boolean(peerId),
         language: room.language,
-      });
+      };
+      if (peerId) Object.assign(result, getPeerPublicProfile(peer));
+      acknowledge?.(result);
       if (peerId) {
-        socket.to(roomId).emit('voice:peer-joined', { peerId: socket.id });
+        socket.to(roomId).emit('voice:peer-joined', {
+          peerId: socket.id,
+          username: publicProfile.username,
+          avatar_key: publicProfile.avatar_key,
+        });
       }
     } finally {
       socket.data.joinInProgress = false;

@@ -4,16 +4,19 @@ import AuthPage from './pages/AuthPage.jsx'
 import CreateRoomPage from './pages/CreateRoomPage.jsx'
 import LivePracticePage from './pages/LivePracticePage.jsx'
 import PeerCallPage from './pages/PeerCallPage.jsx'
+import ProfilePage from './pages/ProfilePage.jsx'
 import RoomsPage from './pages/RoomsPage.jsx'
 import { canUserSeeRoom, createRoom as insertRoom, createSession, deleteRoom, listRooms, listSessions, mapRoom, updateRoom } from './services/dataService.js'
+import ProfileAvatar from './components/ProfileAvatar.jsx'
+import { DEFAULT_PROFILE, getCurrentProfile, updateCurrentProfile } from './services/profileService.js'
 import { supabase, supabaseConfigError } from './services/supabaseClient.js'
 import './App.css'
 
-function PeerRoomRoute({ rooms, onSaveSession }) {
+function PeerRoomRoute({ rooms, profile, onSaveSession }) {
   const { roomId } = useParams()
   const room = rooms.find((item) => String(item.id) === roomId && String(item.mode).toLowerCase() === 'peer')
 
-  return <PeerCallPage key={roomId} roomId={roomId} room={room} onSaveSession={onSaveSession} />
+  return <PeerCallPage key={roomId} roomId={roomId} room={room} profile={profile} onSaveSession={onSaveSession} />
 }
 
 function LiveRoomRoute({ rooms, onSaveSession }) {
@@ -35,6 +38,18 @@ function App() {
   const [dataError, setDataError] = useState('')
   const [roomsRealtimeStatus, setRoomsRealtimeStatus] = useState('disconnected')
   const [actionError, setActionError] = useState('')
+  const [profileState, setProfileState] = useState({
+    userId: null,
+    profile: { ...DEFAULT_PROFILE },
+    error: '',
+  })
+  const [dismissedSetupUserId, setDismissedSetupUserId] = useState(null)
+  const profile = profileState.userId === user?.id ? profileState.profile : DEFAULT_PROFILE
+  const profileLoading = Boolean(user?.id && profileState.userId !== user.id)
+  const profileLoadError = profileState.userId === user?.id ? profileState.error : ''
+  const setupPromptDismissed = !user?.id
+    || dismissedSetupUserId === user.id
+    || window.localStorage.getItem(`say-hello-profile-setup-dismissed:${user.id}`) === 'true'
   const currentUserIdRef = useRef(null)
 
   useEffect(() => {
@@ -84,6 +99,29 @@ function App() {
       subscription.unsubscribe()
     }
   }, [])
+
+  useEffect(() => {
+    if (!user?.id) return undefined
+
+    let active = true
+    getCurrentProfile(user.id)
+      .then((loadedProfile) => {
+        if (active) setProfileState({ userId: user.id, profile: loadedProfile, error: '' })
+      })
+      .catch((error) => {
+        if (active) {
+          setProfileState({
+            userId: user.id,
+            profile: { ...DEFAULT_PROFILE },
+            error: error.message || 'Could not load your profile.',
+          })
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user?.id])
 
   useEffect(() => {
     if (!user?.id) return undefined
@@ -238,6 +276,17 @@ function App() {
     return session
   }
 
+  async function handleSaveProfile(profileDetails) {
+    const savedProfile = await updateCurrentProfile(user.id, profileDetails)
+    setProfileState({ userId: user.id, profile: savedProfile, error: '' })
+    return savedProfile
+  }
+
+  function dismissSetupPrompt() {
+    window.localStorage.setItem(`say-hello-profile-setup-dismissed:${user.id}`, 'true')
+    setDismissedSetupUserId(user.id)
+  }
+
   async function handleSignOut() {
     setActionError('')
     try {
@@ -266,12 +315,23 @@ function App() {
               </NavLink>
             </nav>
             <div className="topbar-account">
-              <span className="topbar-email">{user.email}</span>
+              <NavLink className="topbar-profile" to="/profile">
+                <ProfileAvatar profile={profile} className="topbar-avatar" />
+                <span>{profile.username || 'Guest'}</span>
+              </NavLink>
               <button className="sign-out-button" type="button" onClick={handleSignOut}>Sign out</button>
             </div>
           </>
         )}
       </header>
+
+      {user && !profileLoading && profile.username.startsWith('learner_') && !setupPromptDismissed && (
+        <aside className="profile-setup-prompt" aria-label="Profile setup">
+          <span>Choose a username and avatar for your profile.</span>
+          <NavLink to="/profile">Set up profile</NavLink>
+          <button type="button" onClick={dismissSetupPrompt}>Not now</button>
+        </aside>
+      )}
 
       <main className="workspace">
         {!supabase ? (
@@ -308,16 +368,29 @@ function App() {
                     sessions={sessions}
                     roomsRealtimeStatus={roomsRealtimeStatus}
                     currentUserId={user.id}
+                    currentProfile={profile}
                     onUpdateRoom={handleUpdateRoom}
                     onDeleteRoom={handleDeleteRoom}
                   />
+                )}
+              />
+              <Route
+                path="/profile"
+                element={(
+                  profileLoading
+                    ? <p className="app-status" role="status">Loading your profile...</p>
+                    : <ProfilePage
+                      profile={profile}
+                      profileLoadError={profileLoadError}
+                      onSaveProfile={handleSaveProfile}
+                    />
                 )}
               />
               <Route path="/rooms/:roomId" element={<Navigate to="/rooms" replace />} />
               <Route path="/live/:roomId" element={<LiveRoomRoute rooms={rooms} onSaveSession={handleSaveSession} />} />
               <Route
                 path="/peer/:roomId"
-                element={<PeerRoomRoute rooms={rooms} onSaveSession={handleSaveSession} />}
+                element={<PeerRoomRoute rooms={rooms} profile={profile} onSaveSession={handleSaveSession} />}
               />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
